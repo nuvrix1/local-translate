@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Local Translate</title>
+  <link rel="stylesheet" href="app.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+<main>
+  <form autocomplete="off">
+    <fieldset>
+      <div class="panes">
+        <section>
+          <div class="row">
+            <label for="source">From</label>
+            <input id="source" maxlength="80" placeholder="Automatic">
+            <label class="button" for="file">Open file</label>
+            <input id="file" type="file" accept=".md,.markdown,.tex,.txt" class="file">
+          </div>
+          <label for="text">Original</label>
+          <textarea id="text" required dir="auto" spellcheck="false"></textarea>
+        </section>
+        <section>
+          <div class="row">
+            <label for="target">To</label>
+            <input id="target" maxlength="80" required placeholder="Language or code">
+            <button type="button" id="save" disabled>Save</button>
+          </div>
+          <label for="result">Translation</label>
+          <textarea id="result" dir="auto" spellcheck="false" readonly></textarea>
+        </section>
+      </div>
+      <div class="actions">
+        <details>
+          <summary>Settings</summary>
+          <label for="glossary">Glossary as a JSON object mapping source terms to translations</label>
+          <textarea id="glossary" spellcheck="false"></textarea>
+          <label><input type="checkbox" id="strict"> Require glossary matches</label>
+          <label><input type="checkbox" id="align"> Match sentences</label>
+          <label><input type="checkbox" id="redact"> Mask detected emails, IP addresses, international phone numbers and card numbers</label>
+          <label for="terms">Additional terms to mask, one per line</label>
+          <textarea id="terms" spellcheck="false"></textarea>
+        </details>
+        <button class="primary" type="submit">Translate</button>
+      </div>
+    </fieldset>
+    <p role="alert" id="error" hidden></p>
+  </form>
+  <div id="pairs"></div>
+</main>
+</body>
+</html>
