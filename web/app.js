@@ -44,7 +44,7 @@ form.addEventListener("input", resetOutput);
 field("file").addEventListener("change", async event => {
   const file = event.target.files[0];
   if (!file) return;
-  if (file.size > 512 * 1024) return fail("Open a smaller text file.");
+  if (file.size > 512 * 1024) return fail("Use the CLI for files over 512 KiB.");
   controls.disabled = true;
   try {
     field("text").value = new TextDecoder("utf-8", {fatal: true}).decode(await file.arrayBuffer());
@@ -66,7 +66,7 @@ form.addEventListener("submit", async event => {
   try {
     body.glossary = JSON.parse(field("glossary").value.trim() || "{}");
   } catch {
-    return fail("Enter valid JSON in the glossary.");
+    return fail("Enter glossary entries as JSON.");
   }
   controls.disabled = true;
   try {

@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Translate Markdown, plain text, or PDF input with a local llama.cpp server.
-
-Paired math delimiters, display-math environments, code, and common Markdown
-structure are protected. Mermaid flowchart/sequence labels translate separately
-from their graph syntax. LaTeX bodies (including \\text) are copied unchanged.
-Paragraphs separated by blank lines are translated independently. Oversized
-paragraphs fail before generation. Translations of PDFs are saved as text.
-"""
+"""Translate Markdown, plain text or PDFs with a local llama.cpp server."""
 
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -44,11 +37,11 @@ class TranslationError(RuntimeError):
 
 
 class StrictGlossaryError(TranslationError):
-    """Generation did not satisfy the required glossary terms."""
+    """The translation omitted a required term."""
 
 
 class ProtectedContentError(TranslationError):
-    """Generation damaged a protected span; eligible for a bounded repair."""
+    """A protected span needs repair."""
 
     def __init__(self, message, protected=None, raw=None):
         super().__init__(message)
@@ -56,7 +49,7 @@ class ProtectedContentError(TranslationError):
 
 
 class GeneratedCodeError(ProtectedContentError):
-    """A prose-only recovery leaf copied code from its reference context."""
+    """A prose translation copied code from its reference."""
 
 
 def document_languages(source, target):
@@ -101,7 +94,7 @@ def digest(text):
 
 
 def read_utf8(path):
-    # read_text() normalizes CRLF; protected code/math must retain those bytes.
+    # Preserve line endings inside code and math.
     return Path(path).read_bytes().decode("utf-8")
 
 
@@ -206,7 +199,6 @@ BLOCK_RULE = re.compile(r"[ \t]*(?:([-*_])(?:[ \t]*\1){2,}|={2,}|-{2,})[ \t]*$")
 REFERENCE = re.compile(r"[ \t]{0,3}\[[^\]\r\n]+\]:[ \t]*\S")
 HTML_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9:-]*(?:\s+(?:[^<>\"']|\"[^\"]*\"|'[^']*')*)?\s*/?>")
 AUTOLINK = re.compile(r"<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\s]*|[^<>\s@]+@[^<>\s@]+)>")
-# A span can start at a delimiter or at a line start (Markdown block syntax).
 PROTECTION_START = re.compile(r"^|[~`\\$\[\]<>!|*_\r\n#&]", re.MULTILINE)
 
 
@@ -239,7 +231,7 @@ def math_environment_end(text, start):
 
 
 def link_boundaries(text, start):
-    """Keep a Markdown label translatable, while protecting its link metadata."""
+    """Translate the label and preserve its destination."""
     opening = start + (text.startswith("![", start))
     if opening >= len(text) or text[opening] != "[":
         return ()
@@ -273,7 +265,7 @@ def link_boundaries(text, start):
 
 
 def markdown_end(text, start, boundaries):
-    """Return the end of syntax which must survive prose translation exactly."""
+    """Return the end of a protected span."""
     if start in boundaries:
         return boundaries[start]
     if text.startswith("\r\n", start):
@@ -352,7 +344,7 @@ class SentenceText(str):
 
 
 class MermaidText(str):
-    """Visible diagram text; graph grammar stays outside generation."""
+    """A translatable diagram label."""
 
     def __new__(cls, label, reference_context=""):
         instance = super().__new__(cls, label.text)
@@ -388,14 +380,14 @@ class Protected:
     kinds: dict = field(default_factory=dict)
 
     def normalize(self, translated):
-        """Canonicalize generated padding around proven paired emphasis."""
+        """Normalize spacing around paired emphasis."""
         pattern = re.escape(self.tag_prefix) + r"\d{3,}__"
         expected = list(self.mapping)
         observed = re.findall(pattern, translated)
         if observed != expected:
             raise ProtectedContentError("Protected math/code or Markdown was missing, changed, duplicated or reordered.",
                                         self, translated)
-        # A damaged marker must not slip through because it fails the tag regex.
+        # A partial marker can escape the pattern above.
         remaining = translated
         for tag, original in self.mapping.items():
             remaining = remaining.replace(tag, "")
@@ -405,8 +397,7 @@ class Protected:
         for _ in range(len(pairs) + 1):
             previous = translated
             for opening, closing in pairs:
-                # Only ASCII horizontal padding moves. A generated newline
-                # inside a delimiter boundary requires an explicit retry.
+                # Shift spaces and tabs only. Line breaks require a retry.
                 for marker, is_open in ((opening, True), (closing, False)):
                     position = translated.index(marker)
                     boundary = position + len(marker) if is_open else position
@@ -424,10 +415,7 @@ class Protected:
                                       + translated[position + len(marker):])
             if translated == previous:
                 break
-        # A model may drop an outside source space even while retaining every
-        # marker. After punctuation, that can turn a closing ** into literal
-        # Markdown before adjacent text. Preserve the source's proven paired
-        # boundaries on both fresh generation and existing cache restoration.
+        # Restore outer spaces so closing emphasis stays valid before adjacent text.
         for opening, closing in pairs:
             for marker, is_open in ((opening, True), (closing, False)):
                 source_position = self.text.index(marker)
@@ -471,8 +459,6 @@ class Protected:
         """Expose simple paired italics to the model, keeping all opaque markers protected."""
         if not any(value in ("*", "_") for value in self.mapping.values()):
             return ()
-        # Only expose complete, unnested pairs. Other Markdown, math and code
-        # already have an ordered-marker recovery path.
         pairs = _emphasis_pairs(self)
         if len(pairs) * 2 != len(self.mapping):
             return ()
@@ -508,8 +494,7 @@ class Protected:
 
 
 def protect(text, markup=True, table_cell=False, mermaid_label=False):
-    # Include a content-derived namespace: repeated paragraphs use stable tags,
-    # and literal marker-looking text cannot collide with generated markers.
+    # Stable tags must avoid literal marker text.
     salt = 0
     while True:
         prefix = "__K_" + digest(text + str(salt))[:3 + salt // 4096] + "_"
@@ -598,11 +583,7 @@ def _markdown_damage_only(error):
 
 
 def _code_fallback_eligible(error):
-    """Discard damaged code output and rebuild around source-held code spans.
-
-    Formula damage still fails. The failed output is only inspected for this
-    gate; none of its translated prose or damaged markers are reused.
-    """
+    """Allow a retry from source if code changed but formulas survived."""
     protected, raw = error.protected, error.raw
     if (protected is None or raw is None
             or "code" not in protected.kinds.values()
@@ -698,8 +679,7 @@ def _append_fallback_prose(parts, translated, roles, protected, target_language)
 
 
 def paragraph_parts(text):
-    # Only opaque blocks hide blank lines here. Markdown newlines must remain
-    # visible to this splitter, then be protected inside each translated part.
+    # Keep Markdown line breaks visible until after splitting.
     protected = protect(text, markup=False)
     parts = re.split(r"(\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*)", protected.text)
     for index, part in enumerate(parts):
@@ -754,8 +734,7 @@ def diagram_document_parts(text):
                 yield True, opaque.source_fragment(opaque.text[cursor:position])
             yield False, source[:opening.end()]
             previous = 0
-            # Whole diagrams are reference only; never cut a label or directive
-            # in half to squeeze it into a prompt's context budget.
+            # Include the diagram as context only if it fits whole.
             reference = "Original Mermaid diagram:\n" + body if len(body) <= 768 else ""
             for label in labels:
                 yield False, body[previous:label.start]
@@ -771,12 +750,7 @@ def diagram_document_parts(text):
 
 
 def translation_parts(text):
-    """Translate prose units while copying table/list block syntax externally.
-
-    Ordinary prose paragraphs remain intact. Tables require a header followed
-    by an actual delimiter row; arithmetic pipes and opaque math/code pipes
-    cannot create a table or split a cell. The concatenated parts equal input.
-    """
+    """Split prose without changing source text. Tables need a header and a delimiter row."""
     heading, introduction = "", ""
     for should_translate, paragraph in diagram_document_parts(text):
         if isinstance(paragraph, MermaidText):
@@ -819,8 +793,7 @@ def translation_parts(text):
                      and all(re.fullmatch(r"[ \t]*:?-{3,}:?[ \t]*", following[start:end])
                              for start, end in rule_cells))
             block_prefix = BLOCK_PREFIX.match(line)[0]
-            # Single-line block prefixes already stay outside inference in
-            # paragraph(); preserve their exact existing cache identities.
+            # Keep the original prefix in the paragraph cache key.
             structured_line = (len(lines) > 1 and bool(block_prefix.strip())
                                and not BLOCK_RULE.fullmatch(line))
             if not table and not structured_line:
@@ -921,8 +894,7 @@ def prose_only(protected, text=None):
     for tag in protected.mapping:
         plain = plain.replace(tag, " ")
     if text is not None:
-        # New code/math surrounding a target term must not satisfy a prose
-        # requirement either. The exact original markers are checked first.
+        # Generated code or math cannot satisfy a prose glossary requirement.
         generated = protect(plain)
         plain = generated.text
         for tag in generated.mapping:
@@ -1123,8 +1095,7 @@ class TranslationClient:
         finally:
             work.generation_ms += (time.perf_counter() - started) * 1000
         check_cancelled()
-        # Current native llama.cpp uses stop_type; older versions use boolean
-        # stopped_eos. Prefer the modern field and reject contradictory flags.
+        # Prefer stop_type over legacy stopped_eos and reject conflicting flags.
         finished_eos = (result.get("stop_type") == "eos" if "stop_type" in result
                         else result.get("stopped_eos") is True)
         if (result.get("truncated") is not False or not finished_eos
@@ -1176,9 +1147,7 @@ class TranslationClient:
             try:
                 return self._generate_fallback(work, sampling, cancellation)
             except ProtectedContentError as leaf_error:
-                # A Markdown-only recovery still asks prose leaves to retain
-                # code. If that fails, restart from the parent source once,
-                # holding code too. Damaged formulas remain fatal.
+                # Retry from source with code held aside. Formula damage still fails.
                 if (not _code_fallback_eligible(leaf_error)
                         or not inline_fallback_eligible(work.protected, hold_code=True)):
                     raise
@@ -1225,9 +1194,7 @@ class TranslationClient:
                 except GeneratedCodeError:
                     if not context:
                         raise
-                    # Remove reference text once if the model copied a code
-                    # snippet into a prose gap. Both attempts must pass the
-                    # same math/marker gate and reject any generated code.
+                    # Retry copied code once without context and recheck every marker.
                     child.prompt = make_prompt(leaf, work.source_language, work.target_language,
                                                work.glossary, "", fragment=True)
                     raw = self._generate_subunit(work, child, "".join(parts), sampling, cancellation)
@@ -1290,8 +1257,7 @@ class TranslationClient:
         return finish_unit(text, leading + restored.strip() + trailing)
 
     def _translate_parallel(self, text, source_language, target_language, glossary, context):
-        # Only the owner touches SQLite, stats and final output. Workers perform
-        # independent HTTP requests; no connection crosses a thread boundary.
+        # Workers own their HTTP connections. Only the caller updates SQLite and stats.
         runtime = json.loads(canonical(self.identity))
         sampling = dict(self.sampling)
         output, groups = [], {}
@@ -1351,8 +1317,7 @@ class TranslationClient:
                 admit()
                 while futures:
                     completed, _ = wait(futures, return_when=FIRST_COMPLETED)
-                    # Validate every finished request before admitting more;
-                    # one failure stops new work even if a peer also finished.
+                    # Check all completed requests before scheduling more.
                     for future in completed:
                         raw_results[futures.pop(future)] = future.result()
                     admit()
@@ -1362,8 +1327,7 @@ class TranslationClient:
                     future.cancel()
                 raise
             finally:
-                # Running HTTP calls cannot be interrupted safely. Drain them
-                # before reading their metrics; subsequent stages see the flag.
+                # Let pending requests finish before collecting metrics.
                 executor.shutdown(wait=True, cancel_futures=cancellation.is_set())
                 for work in groups.values():
                     self._record_work(work)
@@ -1371,8 +1335,7 @@ class TranslationClient:
             if isinstance(part, tuple):
                 identity, protected, leading, trailing, source = part
                 output[index] = finish_unit(source, leading + protected.restore(raw_results[identity]).strip() + trailing)
-        # A failed document contributes no new entries. Commit only after every
-        # generation and every ordered protected-content check has succeeded.
+        # Cache only after the entire document passes validation.
         if self.cache:
             with self.cache.connection:
                 self.cache.connection.executemany("INSERT OR REPLACE INTO translations VALUES (?, ?, ?)",
@@ -1410,25 +1373,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="UTF-8 Markdown, plain text, or PDF")
     parser.add_argument("--extract-only", action="store_true",
-                        help="Extract PDF text to Markdown without connecting to a translation backend")
+                        help="Extract PDF text without translation")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--model-port", type=int, help="Port of llama-server on 127.0.0.1")
-    parser.add_argument("--source", default="auto", help="Source language (optional)")
+    parser.add_argument("--source", default="auto", help="Source language (auto by default)")
     parser.add_argument("--target", default="", help="Target language (required for translation)")
-    parser.add_argument("--glossary", type=Path, help="Reviewed source -> target JSON object")
+    parser.add_argument("--glossary", type=Path, help="JSON map of terms to translations")
     parser.add_argument("--strict-glossary", action="store_true",
-                        help="Require literal terms in prose with one retry for missing terms.")
-    parser.add_argument("--context-file", type=Path, help="Reference text included in cache identity")
-    parser.add_argument("--redact", action="store_true", help="Mask detected private information before translation")
+                        help="Require exact glossary matches with one retry")
+    parser.add_argument("--context-file", type=Path, help="Reference text")
+    parser.add_argument("--redact", action="store_true", help="Mask detected personal data")
     parser.add_argument("--redact-terms-file", type=Path,
-                        help="UTF-8 list of additional exact terms, one per line (enables redaction)")
-    parser.add_argument("--cache", type=Path, help="Optional SQLite file. Requires --runtime-id.")
+                        help="Enable masking and add one term per line (UTF-8)")
+    parser.add_argument("--cache", type=Path, help="SQLite cache (requires --runtime-id)")
     parser.add_argument("--generation-tokens", type=int, default=512)
-    parser.add_argument("--workers", type=int, default=1, help="1 to 4 concurrent paragraphs within the server slot limit")
-    parser.add_argument("--context-limit", type=int, help="Optional limit within the server context")
+    parser.add_argument("--workers", type=int, default=1, help="1–4 workers, one server slot each")
+    parser.add_argument("--context-limit", type=int, help="Limit context within a server slot")
     parser.add_argument("--temperature", type=float, default=SAMPLING["temperature"])
     parser.add_argument("--seed", type=int, default=SAMPLING["seed"])
-    parser.add_argument("--runtime-id", default="", help="Change this identifier whenever the model or server settings change")
+    parser.add_argument("--runtime-id", default="", help="Change when the model or settings change")
     args = parser.parse_args()
     if args.output and args.input.resolve() == args.output.resolve():
         parser.error("Choose an output file separate from the input.")

@@ -30,8 +30,7 @@ class _Block:
 
 
 def _column_order(width, height, blocks):
-    # Require a clear gutter and sustained prose on each side. Short labels
-    # and adjacent form fields alone do not establish a reading order.
+    # Require sustained prose to distinguish columns from form fields.
     center = width / 2
     prose = [block for block in blocks
              if block.lines >= 3 and len(block.words) >= 15 and block.width >= width * 0.26]
@@ -82,8 +81,7 @@ def _reorder_text(text, width, height, blocks):
     if not all(block_text) or "".join(block_text) != _IGNORED.sub("", text):
         return text
 
-    # Move spans of the ordinary extraction so Poppler's punctuation,
-    # hyphenation and other formatting survive inside each column.
+    # Move extracted spans intact to preserve punctuation and hyphenation.
     starts = [0]
     characters = _CHARACTER.finditer(text)
     next(characters)

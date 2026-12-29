@@ -1,9 +1,4 @@
-"""Conservative sentence units with provenance for source/translation matching.
-
-Pairs are established before generation, never by comparing sentence counts in
-two independently generated paragraphs. A formatted span crossing a sentence
-boundary stays together as a passage. Offsets use Unicode code points.
-"""
+"""Pair sentences before translation using Unicode code point offsets."""
 
 from bisect import bisect_left, bisect_right
 from itertools import accumulate
@@ -37,8 +32,7 @@ def _protected_ranges(text, protected):
         cursor = position + len(marker)
     for opening, closing in _emphasis_pairs(protected):
         ranges.append((positions[opening], positions[closing] + len(protected.mapping[closing])))
-    # Link destinations and labels form one source construct, even when a label
-    # contains punctuation or whole sentences.
+    # Keep each link intact even when its label contains sentences.
     stack = []
     for marker, role in _fallback_roles(protected).items():
         value = protected.mapping[marker]
@@ -57,10 +51,7 @@ def _candidates(text):
         if punctuation == ".":
             if match.start() and text[match.start() - 1].isdigit() and end < len(text) and text[end].isdigit():
                 continue
-            # The pattern is anchored at this period. Searching the entire
-            # growing paragraph prefix once per sentence made a 128 KiB plain
-            # document take seconds. Abbreviations need only local context;
-            # preserve the original word boundary when the window cuts a word.
+            # Limit abbreviation checks to a short window, preserving word boundaries.
             window_start = max(0, match.start() - 64)
             abbreviation = _ABBREVIATION.search(text[window_start:match.start() + 1])
             if (abbreviation is not None and (abbreviation.start() > 0 or window_start == 0
@@ -72,25 +63,18 @@ def _candidates(text):
 
 
 def sentence_spans(text):
-    """Yield safe, exhaustive source spans; whitespace belongs to its sentence.
-
-    Latin abbreviations, initials, decimals, opaque code/math, Markdown links,
-    and paired emphasis are kept whole. This favors a grouped passage over
-    breaking protected syntax when a boundary is ambiguous.
-    """
+    """Keep trailing whitespace with each sentence and protected spans intact."""
     if not text:
         return []
     protected = protect(text)
     ranges = sorted(_protected_ranges(text, protected))
     starts = [start for start, _ in ranges]
-    # Ranges can nest. A prefix maximum retains the outer end when the most
-    # recent start belongs to a shorter range.
+    # Nested ranges need the farthest end seen so far.
     farthest_ends = list(accumulate((stop for _, stop in ranges), max, initial=0))
     ends = []
     for match in _candidates(text):
         end = match.end()
-        # Punctuation may finish a formatted construct if the match reaches
-        # its closing boundary.
+        # Punctuation may coincide with a closing delimiter.
         if farthest_ends[bisect_right(starts, match.start())] > end:
             continue
         while end < len(text) and text[end].isspace():
@@ -107,9 +91,7 @@ def sentence_spans(text):
 
 
 def _reference(text, spans, index):
-    # Repeating the requested sentence inside a whole-paragraph reference made
-    # the real model translate that paragraph as well as the requested sentence.
-    # Keep only complete adjacent sentences, explicitly marked as reference.
+    # Use only adjacent sentences so the model sees the requested text once.
     chosen, size = [], 0
     for neighbor in (index - 1, index + 1):
         if 0 <= neighbor < len(spans):
@@ -141,8 +123,7 @@ def aligned_parts(text, enabled=False, target_language=None):
         spans = sentence_spans(str(part))
         for index, (start, end) in enumerate(spans):
             value = part[start:end]
-            # More than one apparent sentence inside an indivisible markup
-            # construct is represented honestly as one passage.
+            # Mark inseparable sentences as a passage.
             opaque = protect(value, markup=False)
             visible = opaque.text
             for marker in opaque.mapping:

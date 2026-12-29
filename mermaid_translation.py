@@ -1,10 +1,4 @@
-"""Translate Mermaid's displayed labels while keeping its program in the host.
-
-This is a deliberately bounded scanner, not a Mermaid grammar implementation.
-It supports flowchart/graph labels and sequence participant aliases, messages,
-notes and section captions. Other diagram types and bare identifiers stay exact.
-Offsets refer to the original fence body, including any frontmatter/header.
-"""
+"""Find flowchart and sequence labels by offset in the original Mermaid fence body."""
 
 from dataclasses import dataclass
 import re
@@ -144,8 +138,7 @@ def _node_at(source, position, kind="flowchart-node"):
                 end, after = bounds
                 label = _label(source, cursor + len(opening), end, kind)
                 return [label] if label else [], after
-            # Stop at the first unclosed construct rather than rescanning all
-            # of its contents as possible nodes (quadratic on malformed input).
+            # Avoid quadratic rescans of malformed input.
             return [], len(source)
     return None
 
@@ -317,11 +310,7 @@ def _sequence_labels(source, position):
 
 
 def extract_labels(source):
-    """Return ordered, nonoverlapping displayed-label spans from a fence body.
-
-    Unknown diagram types are returned as an empty list. No part of Mermaid's
-    identifiers, directives, styles or comments is sent for translation.
-    """
+    """Return ordered label spans, or an empty list for unsupported diagrams."""
     position = 0
     if source.startswith("\ufeff"):
         position = 1
@@ -358,12 +347,7 @@ def extract_labels(source):
 
 
 def render_label(label, translated, *, protected_spans=()):
-    """Escape generated Mermaid syntax while retaining proven source markup.
-
-    Callers should supply their validated math/code/Markdown protection mapping
-    values as ``protected_spans``. Only spans present in this label are trusted.
-    Source HTML tags and Mermaid/HTML entities are retained automatically.
-    """
+    """Escape generated syntax, retaining source markup and validated spans."""
     if translated == label.text:
         return translated
     keep = {span for span in protected_spans if span and span in label.text}
@@ -380,8 +364,7 @@ def render_label(label, translated, *, protected_spans=()):
             cursor += 1
     tokens = sorted(keep, key=len, reverse=True)
     result, cursor = [], 0
-    # Encoding the grammar punctuation also protects unquoted edge/subgraph
-    # text. Mermaid decodes numeric entities after parsing its graph structure.
+    # Mermaid decodes entities after parsing the graph.
     reserved = '"`[]{}()|;<>#&\\%'
     while cursor < len(translated):
         token = next((token for token in tokens if translated.startswith(token, cursor)), None)

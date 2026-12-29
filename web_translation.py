@@ -1,4 +1,4 @@
-"""Streaming adapter; final validation and cache rules remain in translate.py."""
+"""Stream previews. translate.py validates the final result."""
 
 import http.client
 import json
@@ -28,7 +28,7 @@ class IncompleteModelStreamError(TranslationError):
 
 
 def provisional_restore(raw, protected):
-    """Restore completed markers; hold a marker back until it is complete."""
+    """Restore complete markers and withhold partial ones."""
     parts, cursor = [], 0
     while (position := raw.find("__K_", cursor)) >= 0:
         parts.append(raw[cursor:position])
@@ -110,9 +110,7 @@ class StreamingClient(TranslationClient):
                 except (BrokenPipeError, ConnectionResetError, http.client.RemoteDisconnected):
                     self.connection.close()
                     self.connection = None
-                    # The native keep-alive may close while the website sits idle.
-                    # Retry metadata only, before receiving a response; never
-                    # repeat an ambiguously submitted completion request.
+                    # Retry stale connections only for metadata. A completion may already be running.
                     if attempt or endpoint not in ("/props", "/v1/models", "/apply-template", "/tokenize"):
                         raise
             if response.status != 200:
@@ -167,8 +165,7 @@ class StreamingClient(TranslationClient):
             streams = [self, *self._active_lanes]
         for stream in streams:
             sockets = [getattr(stream.connection, "sock", None)]
-            # HTTPConnection drops its socket reference on Connection: close;
-            # the still-blocked response retains the actual reader socket.
+            # The response may still own the socket after Connection: close.
             reader = getattr(stream.response, "fp", None)
             sockets.append(getattr(getattr(reader, "raw", None), "_sock", None))
             for native_socket in sockets:
@@ -183,8 +180,7 @@ class StreamingClient(TranslationClient):
             # Deliver any fast cached units before waiting for fresh inference.
             self.flush_preview()
         self.protected = work.protected
-        # Whole-unit markup attempts can lose a delimiter before EOS reveals
-        # the failure. Hold those previews until validated or host reassembly.
+        # Withhold markup until the delimiters pass validation.
         self._hold_preview = ((bool(work.protected.mapping) or work.code_held) if self._fallback_leaf
                               else (inline_fallback_eligible(work.protected)
                                     or inline_fallback_eligible(work.protected, hold_code=True)))
@@ -262,8 +258,7 @@ class StreamingClient(TranslationClient):
         exc.source_start, exc.source_end = bounds
 
     def _stream_parallel(self, body, units):
-        # Cache/planning/final assembly stay on this client's owner thread.
-        # The workers share verified configuration, never mutable transports.
+        # Workers share configuration but own their connections.
         parts, groups, source_bounds, descriptors = [], {}, {}, []
         cursor = 0
         runtime, sampling = json.loads(canonical(self.identity)), dict(self.sampling)
@@ -302,8 +297,7 @@ class StreamingClient(TranslationClient):
         next_part = 0
 
         def display(force=False):
-            # Freeze each completed part in source order. Only the first
-            # unfinished part may contribute a provisional suffix.
+            # Preview only the first unfinished part, in source order.
             nonlocal next_part
             start = next_part
             suffix = ""
@@ -333,8 +327,7 @@ class StreamingClient(TranslationClient):
             if cancellation.is_set():
                 raise Cancelled("Translation cancelled.")
             with condition:
-                # Keep one unread snapshot per lane, merging producer updates
-                # when the browser/owner is slower than native token delivery.
+                # Keep only the latest preview per worker.
                 updates[identity] = data
                 condition.notify()
 

@@ -83,7 +83,7 @@ class Editor(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= MAX_BYTES:
-                return self.reject(413, "Use a document smaller than 512 KiB.")
+                return self.reject(413, "Send a nonempty request up to 512 KiB.")
             document = parse_document(json.loads(self.rfile.read(length).decode("utf-8")))
         except (ValueError, TranslationError, RecursionError):
             return self.reject(400, "Check the text, language fields and glossary.")
@@ -126,7 +126,7 @@ def make_server(model_port, port=0, workers=1, generation_tokens=512):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-port", required=True, type=int)
-    parser.add_argument("--port", type=int, default=0, help="Editor port. Omit to use a free port.")
+    parser.add_argument("--port", type=int, default=0, help="Editor port (automatic by default)")
     parser.add_argument("--workers", type=int, default=1, choices=range(1, 5))
     parser.add_argument("--generation-tokens", type=int, default=512)
     args = parser.parse_args()

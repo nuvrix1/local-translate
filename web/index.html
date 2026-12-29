@@ -12,35 +12,34 @@
   <form autocomplete="off">
     <fieldset>
       <div class="panes">
-        <section>
+        <div>
           <div class="row">
             <label for="source">From</label>
             <input id="source" maxlength="80" placeholder="Automatic">
-            <label class="button" for="file">Open file</label>
-            <input id="file" type="file" accept=".md,.markdown,.tex,.txt" class="file">
+            <label class="button">Open file
+              <input id="file" type="file" accept=".md,.markdown,.tex,.txt">
+            </label>
           </div>
-          <label for="text">Original</label>
-          <textarea id="text" required dir="auto" spellcheck="false"></textarea>
-        </section>
-        <section>
+          <textarea id="text" aria-label="Original" required dir="auto" spellcheck="false"></textarea>
+        </div>
+        <div>
           <div class="row">
             <label for="target">To</label>
             <input id="target" maxlength="80" required placeholder="Language or code">
             <button type="button" id="save" disabled>Save</button>
           </div>
-          <label for="result">Translation</label>
-          <textarea id="result" dir="auto" spellcheck="false" readonly></textarea>
-        </section>
+          <textarea id="result" aria-label="Translation" dir="auto" spellcheck="false" readonly></textarea>
+        </div>
       </div>
       <div class="actions">
         <details>
           <summary>Settings</summary>
-          <label for="glossary">Glossary as a JSON object mapping source terms to translations</label>
-          <textarea id="glossary" spellcheck="false"></textarea>
-          <label><input type="checkbox" id="strict"> Require glossary matches</label>
           <label><input type="checkbox" id="align"> Match sentences</label>
-          <label><input type="checkbox" id="redact"> Mask detected emails, IP addresses, international phone numbers and card numbers</label>
-          <label for="terms">Additional terms to mask, one per line</label>
+          <label for="glossary">Glossary (JSON)</label>
+          <textarea id="glossary" spellcheck="false" placeholder='{"sun": "sol"}'></textarea>
+          <label><input type="checkbox" id="strict"> Require exact matches</label>
+          <label><input type="checkbox" id="redact"> Mask emails, IPs, international phone numbers and card numbers</label>
+          <label for="terms">Terms to mask (one per line)</label>
           <textarea id="terms" spellcheck="false"></textarea>
         </details>
         <button class="primary" type="submit">Translate</button>
